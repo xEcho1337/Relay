@@ -13,9 +13,6 @@ relay.exe
 *.out
 *.wasm
 
-# Local proxy runtime config (default.yml is the tracked template)
-config.yml
-
 # Logs and temporary files
 *.log
 *.log.*
