@@ -32,32 +32,32 @@ go get github.com/xEcho1337/relay
 package main
 
 import (
-	"log/slog"
+    "log/slog"
 
-	"github.com/xEcho1337/fable/component"
-	"github.com/xEcho1337/relay"
+    "github.com/xEcho1337/fable/component"
+    "github.com/xEcho1337/relay"
 )
 
 func main() {
-	proxy := relay.New(relay.Options{
-		OnlineMode:   true,
-		IPForwarding: true,
-	})
+    proxy := relay.New(relay.Options{
+        OnlineMode:   true,
+        IPForwarding: true,
+    })
 
-	server := relay.NewBackendServer("lobby", "127.0.0.1", 25566)
-	proxy.RegisterServer(server)
+    server := relay.NewBackendServer("lobby", "127.0.0.1", 25566)
+    proxy.RegisterServer(server)
 
-	proxy.OnLogin(func(event *relay.LoginEvent) {
-		if event.Username == "Notch" {
-			event.Deny(component.Text("Username is blacklisted!"))
-			return
-		}
-		event.SetUsername("Test123")
-	})
+    proxy.OnLogin(func(event *relay.LoginEvent) {
+        if event.Username == "Notch" {
+            event.Deny(component.Text("Username is blacklisted!"))
+            return
+        }
+        event.SetUsername("Test123")
+    })
 
-	if err := proxy.Bind(25565); err != nil {
-		slog.Error("bind", "err", err)
-	}
+    if err := proxy.Bind(25565); err != nil {
+        slog.Error("bind", "err", err)
+    }
 }
 ```
 
@@ -66,7 +66,7 @@ Players can be looked up and kicked through the live session:
 ```go
 player := proxy.FindPlayer("Steve")
 if player != nil {
-	player.Kick("<red>Bye</red>")
+    player.Kick("<red>Bye</red>")
 }
 ```
 
@@ -80,12 +80,12 @@ afterwards:
 
 ```go
 proxy := relay.New(relay.Options{
-	OnlineMode:       true,
-	IPForwarding:     true,
-	Messages:         relay.DefaultMessages(),
-	HandshakeTimeout: relay.DefaultHandshakeTimeout,
-	BackendTimeout:   relay.DefaultBackendTimeout,
-	IdleTimeout:      relay.DefaultIdleTimeout,
+    OnlineMode:       true,
+    IPForwarding:     true,
+    Messages:         relay.DefaultMessages(),
+    HandshakeTimeout: relay.DefaultHandshakeTimeout,
+    BackendTimeout:   relay.DefaultBackendTimeout,
+    IdleTimeout:      relay.DefaultIdleTimeout,
 })
 ```
 
