@@ -5,6 +5,8 @@ import (
 	"net"
 	"time"
 
+	"github.com/xEcho1337/relay/internal/auth"
+	"github.com/xEcho1337/relay/internal/network"
 	"github.com/xEcho1337/relay/internal/network/packets"
 )
 
@@ -12,12 +14,14 @@ import (
 // accepted sessions, even when their goroutine has not started yet.
 func newSession(manager *connectionManager, client net.Conn, opts runtimeOptions) *session {
 	session := &session{
-		manager: manager,
-		client:  client,
-		opts:    opts,
+		manager:   manager,
+		client:    client,
+		opts:      opts,
+		forwardCh: make(chan *Server, 1),
 	}
 	session.entry = manager.Add(session.remoteAddr())
 	manager.Attach(session.entry.ID, client)
+	manager.SetForwarder(session.entry.ID, session.requestForward)
 	return session
 }
 
@@ -28,12 +32,20 @@ type session struct {
 	client  net.Conn
 	opts    runtimeOptions
 
-	entry           Connection
-	handshake       *packets.Handshake
-	login           *packets.LoginStart
-	player          Player
-	backend         string
-	backendOverride string
+	entry      Connection
+	handshake  *packets.Handshake
+	login      *packets.LoginStart
+	player     Player
+	properties []auth.Property
+
+	backendServer   *Server
+	backendOverride *Server
+
+	clientPackets  *network.PacketConn
+	backendRaw     net.Conn
+	backendPackets *network.PacketConn
+
+	forwardCh chan *Server
 
 	discUsername string
 	discUUID     string
@@ -53,7 +65,11 @@ func (s *session) run() {
 	switch HandshakeNextState(s.handshake.NextState) {
 	case Status:
 		s.clearReadDeadline()
-		s.forward()
+		if status := s.currentStatus(); status != nil {
+			s.serveStatus(status)
+			return
+		}
+		s.forwardStatus()
 	case Login, Transfer:
 		if !s.readLogin() {
 			return
@@ -86,6 +102,19 @@ func (s *session) finish() {
 
 	_ = s.client.Close()
 	s.manager.Remove(s.entry.ID)
+}
+
+func (s *session) requestForward(server *Server) bool {
+	if s == nil || s.forwardCh == nil || server == nil {
+		return false
+	}
+
+	select {
+	case s.forwardCh <- server:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *session) readHandshake() bool {
@@ -124,12 +153,17 @@ func (s *session) emitHandshake() bool {
 	}
 
 	decision, payload := s.opts.bus.Handshake.EmitMutating(&event)
+
 	switch decision {
 	case Deny:
-		s.deny(payload)
+		reason, _ := payload.(string)
+		s.deny(reason)
 		return false
 	case OverrideBackend:
-		s.backendOverride = payload
+		s.backendOverride = event.Backend()
+		if s.backendOverride == nil {
+			s.backendOverride, _ = payload.(*Server)
+		}
 	}
 	return true
 }
@@ -177,7 +211,6 @@ func (s *session) authenticate() bool {
 }
 
 func (s *session) emitLogin() bool {
-	defaultBackend, err := s.
 	defaultBackend, err := s.opts.backendFor(s.handshake.Address)
 	if err != nil {
 		slog.Error("relay: no backend for host", "host", s.handshake.Address, "err", err)
@@ -186,7 +219,7 @@ func (s *session) emitLogin() bool {
 	}
 
 	backend := defaultBackend
-	if s.backendOverride != "" {
+	if s.backendOverride != nil {
 		backend = s.backendOverride
 	}
 
@@ -201,20 +234,22 @@ func (s *session) emitLogin() bool {
 
 	if s.opts.bus != nil {
 		decision, payload := s.opts.bus.Login.EmitMutating(&event)
+
 		switch decision {
 		case Deny:
-			s.discReason = payload
-			s.deny(payload)
+			reason, _ := payload.(string)
+			s.discReason = reason
+			s.deny(reason)
 			return false
 		case OverrideBackend:
-			if payload != "" {
-				event.Backend = payload
+			if event.Backend == nil {
+				event.Backend, _ = payload.(*Server)
 			}
 		}
 	}
 
 	// A handler may have renamed the player without providing a new UUID.
-	if event.Username != oldUsername && event.ChangedFields()&LoginUUID == 0 && event.UUID == oldUUID {
+	if event.Username != oldUsername && event.UUID == oldUUID {
 		event.UUID = offlineUUID(event.Username)
 	}
 	if event.Backend == nil {
@@ -223,10 +258,11 @@ func (s *session) emitLogin() bool {
 
 	s.login.Username = event.Username
 	s.login.Raw = packets.EncodeLoginStart(event.Username)
+	backendAddress := event.Backend.Address()
 	s.player = Player{
 		Username:    event.Username,
 		UUID:        event.UUID,
-		Backend:     event.Backend,
+		Backend:     backendAddress,
 		ClientIP:    clientIP(s.client),
 		ConnectedAt: uint64(time.Now().UnixMilli()),
 	}
@@ -237,97 +273,16 @@ func (s *session) emitLogin() bool {
 	}
 	s.discUsername = event.Username
 	s.discUUID = event.UUID
-	s.backend = event.Backend
+	s.backendServer = event.Backend
 
 	slog.Info("relay: login accepted", "username", event.Username, "backend", event.Backend)
 	return true
 }
 
-func (s *session) forward() {
-	backendAddr := s.backend
-	if s.backendOverride != "" {
-		backendAddr = s.backendOverride
-	}
-	if backendAddr == "" {
-		resolved, err := s.opts.backendFor(s.handshake.Address)
-		if err != nil {
-			slog.Error("relay: no backend for host", "host", s.handshake.Address, "err", err)
-			if s.login != nil {
-				_ = writeMiniDisconnect(s.client, s.opts.Messages.NoServersConfigured)
-			}
-			return
-		}
-		backendAddr = resolved
-	}
-
-	s.manager.SetBackend(s.entry.ID, backendAddr)
-
-	backend, err := net.DialTimeout("tcp", backendAddr, s.opts.BackendTimeout)
-	if err != nil {
-		slog.Error("relay: dial backend", "backend", backendAddr, "err", err)
-		if s.login != nil {
-			_ = writeMiniDisconnect(s.client, s.opts.Messages.ServerOffline)
-		}
-		return
-	}
-	defer backend.Close()
-
-	if err := s.writeBackend(backend); err != nil {
-		slog.Error("relay: forward backend", "backend", backendAddr, "err", err)
-		return
-	}
-
-	if s.login != nil {
-		s.manager.SetState(s.entry.ID, StatePlay)
-	}
-
-	if !s.manager.Attach(s.entry.ID, s.client) {
-		slog.Error("relay: session is no longer tracked", "id", s.entry.ID)
-		return
-	}
-	if !s.manager.AttachBackend(s.entry.ID, backend) {
-		slog.Error("relay: backend is no longer tracked", "id", s.entry.ID)
-		return
-	}
-
-	if err := relay(s.manager, s.entry.ID, s.client, backend, s.opts.IdleTimeout); err != nil {
-		slog.Debug("relay: session ended", "backend", backendAddr, "err", err)
-	}
-}
-
-// writeBackend sends the client handshake and, for login sessions, the login
-// start packet to the backend.
-func (s *session) writeBackend(backend net.Conn) error {
-	handshake := s.handshake
-
-	if s.opts.IPForwarding && s.login != nil {
-		// Only the host portion belongs in the BungeeCord forwarding field.
-		// The client controls handshake.Address and may otherwise inject
-		// additional NUL-delimited fields into the backend handshake.
-		forwarded := &packets.Handshake{
-			Protocol:  handshake.Protocol,
-			Address:   forwardedAddress(handshake.Address, clientIP(s.client), s.player.UUID),
-			Port:      handshake.Port,
-			NextState: handshake.NextState,
-		}
-		if err := packets.WriteHandshake(backend, forwarded); err != nil {
-			return err
-		}
-	} else if _, err := backend.Write(handshake.Raw); err != nil {
-		return err
-	}
-
-	if s.login != nil {
-		if _, err := backend.Write(s.login.Raw); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func (s *session) deny(reason string) {
 	state := StateHandshake
 	protocol := 0
+
 	if s.handshake != nil {
 		state = connStateFor(HandshakeNextState(s.handshake.NextState))
 		protocol = s.handshake.Protocol
@@ -338,6 +293,21 @@ func (s *session) deny(reason string) {
 		return
 	}
 	slog.Info("relay: connection denied", "addr", s.remoteAddr(), "reason", reason)
+}
+
+func (s *session) disconnectClient(reason string) {
+	if s.clientPackets != nil {
+		state := StateLogin
+		if c, ok := s.manager.Get(s.entry.ID); ok {
+			state = c.State
+		}
+		payload, err := packets.DisconnectPayload(state, s.handshake.Protocol, reason)
+		if err == nil {
+			_ = s.clientPackets.WriteRaw(payload)
+		}
+		return
+	}
+	_ = packets.WriteLoginDisconnect(s.client, reason)
 }
 
 func (s *session) setReadDeadline(timeout time.Duration) bool {

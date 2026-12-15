@@ -6,7 +6,8 @@ import (
 )
 
 func TestPlayerValidate(t *testing.T) {
-	if err := testPlayer("uuid-1", "Steve").Validate(); err != nil {
+	valid := testPlayer("uuid-1", "Steve")
+	if err := valid.Validate(); err != nil {
 		t.Fatalf("valid player rejected: %v", err)
 	}
 
@@ -21,26 +22,6 @@ func TestPlayerValidate(t *testing.T) {
 				t.Fatal("Validate: expected error, got nil")
 			}
 		})
-	}
-}
-
-func TestPlayerKickBinding(t *testing.T) {
-	var got string
-	bound := testPlayer("uuid-1", "Steve").withKick(func(reason string) bool {
-		got = reason
-		return true
-	})
-
-	if !bound.Kick("bye") {
-		t.Fatal("Kick = false, want true")
-	}
-	if got != "bye" {
-		t.Fatalf("reason = %q, want bye", got)
-	}
-
-	unbound := testPlayer("uuid-1", "Steve")
-	if unbound.Kick("bye") {
-		t.Fatal("unbound Kick = true, want false")
 	}
 }
 

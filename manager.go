@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xEcho1337/relay/internal/network"
 	"github.com/xEcho1337/relay/internal/network/packets"
 )
 
@@ -26,7 +27,9 @@ type Connection struct {
 // writes to conn so a Kick cannot interleave with relay traffic.
 type liveConn struct {
 	conn    net.Conn
+	packets *network.PacketConn
 	backend net.Conn
+	forward func(*Server) bool
 	mu      sync.Mutex
 }
 
@@ -231,6 +234,70 @@ func (m *connectionManager) Attach(id uint64, conn net.Conn) bool {
 	return true
 }
 
+// AttachPackets records the packet connection of a session so Kick can write
+// compressed disconnect packets.
+func (m *connectionManager) AttachPackets(id uint64, packets *network.PacketConn) bool {
+	if packets == nil {
+		return false
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	tracked, ok := m.live[id]
+	if !ok {
+		if _, exists := m.byID[id]; !exists {
+			return false
+		}
+		tracked = &liveConn{}
+		m.live[id] = tracked
+	}
+
+	tracked.mu.Lock()
+	tracked.packets = packets
+	tracked.mu.Unlock()
+	return true
+}
+
+// SetForwarder binds the server switch callback of a tracked session.
+func (m *connectionManager) SetForwarder(id uint64, forward func(*Server) bool) bool {
+	m.mu.RLock()
+	live := m.live[id]
+	m.mu.RUnlock()
+
+	if live == nil {
+		return false
+	}
+
+	live.mu.Lock()
+	live.forward = forward
+	live.mu.Unlock()
+	return true
+}
+
+// Forward asks the tracked session with the given id to switch to server.
+func (m *connectionManager) Forward(id uint64, server *Server) bool {
+	if server == nil {
+		return false
+	}
+
+	m.mu.RLock()
+	live := m.live[id]
+	m.mu.RUnlock()
+
+	if live == nil {
+		return false
+	}
+
+	live.mu.Lock()
+	forward := live.forward
+	live.mu.Unlock()
+	if forward == nil {
+		return false
+	}
+	return forward(server)
+}
+
 // AttachBackend records the backend socket of a session so Stop can close it
 // together with the client connection.
 func (m *connectionManager) AttachBackend(id uint64, backend net.Conn) bool {
@@ -305,6 +372,20 @@ func (m *connectionManager) KickID(id uint64, reason string) bool {
 
 	if live.conn == nil {
 		return false
+	}
+
+	if live.packets != nil {
+		payload, err := packets.DisconnectPayload(c.State, c.Protocol, reason)
+		if err != nil {
+			return false
+		}
+		if err := live.packets.WriteRaw(payload); err != nil {
+			return false
+		}
+		_ = live.conn.Close()
+		live.conn = nil
+		live.packets = nil
+		return true
 	}
 
 	written, err := packets.WriteDisconnect(live.conn, c.State, c.Protocol, reason)
