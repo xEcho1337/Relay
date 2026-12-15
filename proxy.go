@@ -39,6 +39,9 @@ func New(options ...Options) *Proxy {
 
 	events := NewEvents()
 	servers := newServerManager()
+	servers.policy = func(address string) *Server {
+		return servers.servers
+	}
 
 	return &Proxy{
 		Events:      events,
@@ -54,6 +57,10 @@ func (p *Proxy) Options() Options {
 		return Options{}
 	}
 	return p.opts.Options
+}
+
+func (p *Proxy) SetBackendPolicy(policy func(address string) *Server) {
+	p.Servers.policy = policy
 }
 
 // RegisterServer adds a backend, replacing any server with the same name.

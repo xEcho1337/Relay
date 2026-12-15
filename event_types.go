@@ -33,7 +33,7 @@ type LoginEvent struct {
 	ConnectionID uint64
 	Username     string
 	UUID         string
-	Backend      string
+	Backend      *Server
 
 	decision Decision
 	reason   component.Component
@@ -69,7 +69,7 @@ func (e *LoginEvent) SetUUID(value string) {
 }
 
 // SetBackend changes the target backend and marks the field as changed.
-func (e *LoginEvent) SetBackend(value string) {
+func (e *LoginEvent) SetBackend(value *Server) {
 	if e.Backend != value {
 		e.Backend = value
 		e.changed |= LoginBackend

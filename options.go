@@ -106,12 +106,12 @@ func (o Options) normalized() Options {
 type runtimeOptions struct {
 	Options
 	bus            *Bus
-	resolveBackend func(host string) (string, error)
+	resolveBackend func(host string) (*Server, error)
 	auth           *auth.Provider
 }
 
 // newRuntimeOptions binds the public configuration to one proxy instance.
-func newRuntimeOptions(config Options, bus *Bus, resolveBackend func(string) (string, error)) runtimeOptions {
+func newRuntimeOptions(config Options, bus *Bus, resolveBackend func(string) (*Server, error)) runtimeOptions {
 	return runtimeOptions{
 		Options:        config.normalized(),
 		bus:            bus,

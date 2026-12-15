@@ -48,6 +48,7 @@ func (s *Server) String() string {
 type ServerManager struct {
 	mu      sync.RWMutex
 	servers map[string]*Server
+	policy  func(address string) *Server
 }
 
 // newServerManager creates an empty backend registry.
@@ -133,9 +134,9 @@ func (m *ServerManager) Count() int {
 
 // Resolve maps the host name sent in the client handshake to a backend
 // address. A proxy with a single backend forwards everything to it.
-func (m *ServerManager) Resolve(host string) (string, error) {
+func (m *ServerManager) Resolve(host string) (*Server, error) {
 	if m == nil {
-		return "", fmt.Errorf("no backend server was specified")
+		return nil, fmt.Errorf("no backend server was specified")
 	}
 
 	m.mu.RLock()
@@ -143,15 +144,15 @@ func (m *ServerManager) Resolve(host string) (string, error) {
 
 	if len(m.servers) == 1 {
 		for _, server := range m.servers {
-			return server.Address(), nil
+			return server, nil
 		}
 	}
 
 	if server, ok := m.servers[normalize(host)]; ok {
-		return server.Address(), nil
+		return server, nil
 	}
 
-	return "", fmt.Errorf("no backend server was specified for %q", host)
+	return nil, fmt.Errorf("no backend server was specified for %q", host)
 }
 
 // normalize strips the forwarding payload and normalizes a host name. Clients

@@ -177,6 +177,7 @@ func (s *session) authenticate() bool {
 }
 
 func (s *session) emitLogin() bool {
+	defaultBackend, err := s.
 	defaultBackend, err := s.opts.backendFor(s.handshake.Address)
 	if err != nil {
 		slog.Error("relay: no backend for host", "host", s.handshake.Address, "err", err)
@@ -216,7 +217,7 @@ func (s *session) emitLogin() bool {
 	if event.Username != oldUsername && event.ChangedFields()&LoginUUID == 0 && event.UUID == oldUUID {
 		event.UUID = offlineUUID(event.Username)
 	}
-	if event.Backend == "" {
+	if event.Backend == nil {
 		event.Backend = backend
 	}
 
