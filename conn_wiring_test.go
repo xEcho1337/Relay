@@ -66,7 +66,7 @@ func readPacket(t *testing.T, r io.Reader) (int, []byte) {
 	return id, raw
 }
 
-func wiringOptions(bus *Bus, resolve func(string) (string, error), config Options) runtimeOptions {
+func wiringOptions(bus *Bus, resolve func(string) (*Server, error), config Options) runtimeOptions {
 	config.OnlineMode = false
 	return newRuntimeOptions(config, bus, resolve)
 }
@@ -98,8 +98,8 @@ func TestHandshakeEmitStatus(t *testing.T) {
 	client, srv, cleanup := loopback(t)
 	defer cleanup()
 
-	opts := wiringOptions(bus, func(string) (string, error) {
-		return "", fmt.Errorf("no backend")
+	opts := wiringOptions(bus, func(string) (*Server, error) {
+		return nil, fmt.Errorf("no backend")
 	}, Options{})
 	done := serveOnce(t, manager, srv, opts)
 
@@ -130,8 +130,8 @@ func TestHandshakeEmitStatus(t *testing.T) {
 
 func TestLoginDeny(t *testing.T) {
 	bus := NewBus()
-	bus.Login.SubscribeMutating(func(e *LoginEvent) (Decision, string) {
-		if e.Username != "Steve" || e.Backend != "127.0.0.1:25566" {
+	bus.Login.SubscribeMutating(func(e *LoginEvent) (Decision, any) {
+		if e.Username != "Steve" || e.Backend == nil || e.Backend.Address() != "127.0.0.1:25566" {
 			t.Errorf("login event = %+v, fields wrong", e)
 		}
 		return Deny, "go away"
@@ -145,8 +145,8 @@ func TestLoginDeny(t *testing.T) {
 	client, srv, cleanup := loopback(t)
 	defer cleanup()
 
-	opts := wiringOptions(bus, func(string) (string, error) {
-		return "127.0.0.1:25566", nil
+	opts := wiringOptions(bus, func(string) (*Server, error) {
+		return NewBackendServer("lobby", "127.0.0.1", 25566, ForwardingNone), nil
 	}, Options{})
 	done := serveOnce(t, manager, srv, opts)
 
@@ -197,9 +197,11 @@ func TestLoginOverrideBackend(t *testing.T) {
 		}
 	}()
 
+	override := NewBackendServer("override", "127.0.0.1", uint16(backend.Addr().(*net.TCPAddr).Port), ForwardingNone)
+
 	bus := NewBus()
-	bus.Login.SubscribeMutating(func(e *LoginEvent) (Decision, string) {
-		e.OverrideBackend(backend.Addr().String())
+	bus.Login.SubscribeMutating(func(e *LoginEvent) (Decision, any) {
+		e.Backend = override
 		return OverrideBackend, e.Backend
 	})
 
@@ -207,8 +209,8 @@ func TestLoginOverrideBackend(t *testing.T) {
 	client, srv, cleanup := loopback(t)
 	defer cleanup()
 
-	opts := wiringOptions(bus, func(string) (string, error) {
-		return "127.0.0.1:1", nil
+	opts := wiringOptions(bus, func(string) (*Server, error) {
+		return NewBackendServer("unreachable", "127.0.0.1", 1, ForwardingNone), nil
 	}, Options{})
 	done := serveOnce(t, manager, srv, opts)
 
@@ -275,9 +277,10 @@ func TestLoginForwardsBungeePayload(t *testing.T) {
 	client, srv, cleanup := loopback(t)
 	defer cleanup()
 
-	opts := wiringOptions(bus, func(string) (string, error) {
-		return backend.Addr().String(), nil
-	}, Options{IPForwarding: true})
+	opts := wiringOptions(bus, func(string) (*Server, error) {
+		server := NewBackendServer("backend", "127.0.0.1", uint16(backend.Addr().(*net.TCPAddr).Port), ForwardingBungeeCord)
+		return server, nil
+	}, Options{})
 	done := serveOnce(t, manager, srv, opts)
 
 	if err := packets.WriteHandshake(client, &packets.Handshake{

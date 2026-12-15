@@ -14,12 +14,14 @@ type Proxy struct {
 	// Events receives connection events. Handlers registered through OnLogin,
 	// OnHandshake and OnDisconnect are added to this registry.
 	*Events
-	// Connections tracks the sessions handled by this proxy.
 	connections *connectionManager
 	// Servers is the backend registry used to route incoming connections.
 	Servers *ServerManager
 
 	opts runtimeOptions
+
+	statusMu       sync.RWMutex
+	statusProvider StatusProvider
 
 	mu       sync.Mutex
 	listener net.Listener
@@ -39,16 +41,18 @@ func New(options ...Options) *Proxy {
 
 	events := NewEvents()
 	servers := newServerManager()
-	servers.policy = func(address string) *Server {
-		return servers.servers
-	}
 
-	return &Proxy{
+	proxy := &Proxy{
 		Events:      events,
 		connections: newConnectionManager(),
 		Servers:     servers,
 		opts:        newRuntimeOptions(config, events.Bus, servers.Resolve),
 	}
+	proxy.opts.status = proxy.statusFor
+	proxy.opts.playerCount = func() int {
+		return len(proxy.connections.Players())
+	}
+	return proxy
 }
 
 // Options returns a copy of the configuration used to create the proxy.
@@ -59,8 +63,15 @@ func (p *Proxy) Options() Options {
 	return p.opts.Options
 }
 
+// SetBackendPolicy replaces how a backend is selected for an incoming
+// connection. The policy receives the address sent in the client handshake and
+// returns the backend to use, or nil to reject the connection. Passing nil
+// restores the default, which selects the first registered server.
 func (p *Proxy) SetBackendPolicy(policy func(address string) *Server) {
-	p.Servers.policy = policy
+	if p == nil {
+		return
+	}
+	p.Servers.SetPolicy(policy)
 }
 
 // RegisterServer adds a backend, replacing any server with the same name.

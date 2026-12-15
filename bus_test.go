@@ -21,7 +21,7 @@ func testLoginEvent() LoginEvent {
 		ConnectionID: 7,
 		Username:     "Steve",
 		UUID:         "uuid-1",
-		Backend:      "127.0.0.1:25566",
+		Backend:      NewBackendServer("lobby", "127.0.0.1", 25566, ForwardingNone),
 	}
 }
 

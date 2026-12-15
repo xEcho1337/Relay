@@ -3,22 +3,35 @@ package relay
 import (
 	"fmt"
 	"net"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
 )
 
+// ForwardingMode selects how player data is forwarded to a backend.
+type ForwardingMode uint8
+
+const (
+	// ForwardingNone sends no player data to the backend.
+	ForwardingNone ForwardingMode = iota
+	// ForwardingBungeeCord uses legacy BungeeCord handshake forwarding.
+	ForwardingBungeeCord
+	// ForwardingVelocity uses signed Velocity modern forwarding.
+	ForwardingVelocity
+)
+
 // Server describes a backend Minecraft server reachable by the proxy.
 type Server struct {
-	Name string
-	Host string
-	Port uint16
+	Name             string
+	Host             string
+	Port             uint16
+	Forwarding       ForwardingMode
+	ForwardingSecret string
 }
 
 // NewBackendServer creates a backend server. Host must not include the port.
-func NewBackendServer(name, host string, port uint16) *Server {
-	return &Server{Name: name, Host: host, Port: port}
+func NewBackendServer(name, host string, port uint16, forwarding ForwardingMode) *Server {
+	return &Server{Name: name, Host: host, Port: port, Forwarding: forwarding}
 }
 
 // Address returns the dialable "host:port" address of the backend.
@@ -43,20 +56,21 @@ func (s *Server) String() string {
 	return fmt.Sprintf("%s (%s)", s.Name, s.Address())
 }
 
-// ServerManager keeps the backends registered with a proxy. It is safe for
-// concurrent use.
+// ServerManager keeps the backends registered with a proxy, in registration
+// order. It is safe for concurrent use.
 type ServerManager struct {
 	mu      sync.RWMutex
-	servers map[string]*Server
+	servers []*Server
 	policy  func(address string) *Server
 }
 
 // newServerManager creates an empty backend registry.
 func newServerManager() *ServerManager {
-	return &ServerManager{servers: make(map[string]*Server)}
+	return &ServerManager{}
 }
 
-// Register adds or replaces a backend, using its name as the routing key.
+// Register adds a backend or replaces the existing one with the same name. A
+// new backend is appended, so registration order is preserved.
 func (m *ServerManager) Register(server *Server) {
 	if m == nil || server == nil {
 		return
@@ -69,10 +83,14 @@ func (m *ServerManager) Register(server *Server) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.servers == nil {
-		m.servers = make(map[string]*Server)
+
+	for i, existing := range m.servers {
+		if normalize(existing.Name) == name {
+			m.servers[i] = server
+			return
+		}
 	}
-	m.servers[name] = server
+	m.servers = append(m.servers, server)
 }
 
 // Unregister removes a backend by name.
@@ -88,7 +106,13 @@ func (m *ServerManager) Unregister(server *Server) {
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	delete(m.servers, name)
+
+	for i, existing := range m.servers {
+		if normalize(existing.Name) == name {
+			m.servers = append(m.servers[:i], m.servers[i+1:]...)
+			return
+		}
+	}
 }
 
 // Search looks up a backend by name. It returns nil when no backend matches.
@@ -99,10 +123,17 @@ func (m *ServerManager) Search(name string) *Server {
 
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	return m.servers[normalize(name)]
+
+	name = normalize(name)
+	for _, server := range m.servers {
+		if normalize(server.Name) == name {
+			return server
+		}
+	}
+	return nil
 }
 
-// List returns the registered backends sorted by name.
+// List returns a snapshot of the registered backends in registration order.
 func (m *ServerManager) List() []*Server {
 	if m == nil {
 		return nil
@@ -111,13 +142,8 @@ func (m *ServerManager) List() []*Server {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	out := make([]*Server, 0, len(m.servers))
-	for _, server := range m.servers {
-		out = append(out, server)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		return out[i].Name < out[j].Name
-	})
+	out := make([]*Server, len(m.servers))
+	copy(out, m.servers)
 	return out
 }
 
@@ -132,27 +158,47 @@ func (m *ServerManager) Count() int {
 	return len(m.servers)
 }
 
-// Resolve maps the host name sent in the client handshake to a backend
-// address. A proxy with a single backend forwards everything to it.
-func (m *ServerManager) Resolve(host string) (*Server, error) {
+// SetPolicy replaces the backend selection policy. The policy receives the
+// address sent in the client handshake and returns the backend to use, or nil
+// to reject the connection. A nil policy restores the default, which selects
+// the first registered backend.
+func (m *ServerManager) SetPolicy(policy func(address string) *Server) {
+	if m == nil {
+		return
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.policy = policy
+}
+
+// Resolve selects the backend for the address sent in the client handshake.
+// Without a policy it returns the first registered backend.
+func (m *ServerManager) Resolve(address string) (*Server, error) {
 	if m == nil {
 		return nil, fmt.Errorf("no backend server was specified")
 	}
 
 	m.mu.RLock()
-	defer m.mu.RUnlock()
+	policy := m.policy
+	var fallback *Server
+	if len(m.servers) > 0 {
+		fallback = m.servers[0]
+	}
+	m.mu.RUnlock()
 
-	if len(m.servers) == 1 {
-		for _, server := range m.servers {
+	// The policy runs without the lock held so it may query the manager.
+	if policy != nil {
+		if server := policy(address); server != nil {
 			return server, nil
 		}
+		return nil, fmt.Errorf("no backend server was selected for %q", address)
 	}
 
-	if server, ok := m.servers[normalize(host)]; ok {
-		return server, nil
+	if fallback == nil {
+		return nil, fmt.Errorf("no backend server was specified for %q", address)
 	}
-
-	return nil, fmt.Errorf("no backend server was specified for %q", host)
+	return fallback, nil
 }
 
 // normalize strips the forwarding payload and normalizes a host name. Clients

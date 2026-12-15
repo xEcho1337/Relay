@@ -30,7 +30,7 @@ func TestRelayForwardsBackendData(t *testing.T) {
 
 	backendPort := uint16(backendListener.Addr().(*net.TCPAddr).Port)
 	proxy := New(Options{OnlineMode: false})
-	proxy.RegisterServer(NewBackendServer("test", "127.0.0.1", backendPort))
+	proxy.RegisterServer(NewBackendServer("test", "127.0.0.1", backendPort, ForwardingNone))
 
 	go func() {
 		_ = proxy.Bind(0)

@@ -41,13 +41,14 @@ func DefaultMessages() Messages {
 //
 // Use DefaultOptions for secure defaults. When an Options value is passed
 // explicitly, its boolean fields are used as-is: the zero value disables
-// OnlineMode and IPForwarding. Empty messages and zero durations are replaced
-// with their defaults.
+// OnlineMode. Empty messages and zero durations are replaced with their
+// defaults.
 type Options struct {
 	// OnlineMode enables Mojang authentication before forwarding players.
 	OnlineMode bool
-	// IPForwarding sends BungeeCord-compatible player data to backends.
-	IPForwarding bool
+	// Status, when set, makes the proxy answer status and ping requests itself
+	// instead of forwarding them to a backend.
+	Status *ServerStatus
 	// Messages contains the texts sent to clients when a connection fails.
 	Messages Messages
 	// HandshakeTimeout bounds the packets sent before a session is relayed.
@@ -64,7 +65,6 @@ type Options struct {
 func DefaultOptions() Options {
 	return Options{
 		OnlineMode:       true,
-		IPForwarding:     true,
 		Messages:         DefaultMessages(),
 		HandshakeTimeout: DefaultHandshakeTimeout,
 		BackendTimeout:   DefaultBackendTimeout,
@@ -108,6 +108,8 @@ type runtimeOptions struct {
 	bus            *Bus
 	resolveBackend func(host string) (*Server, error)
 	auth           *auth.Provider
+	status         func(StatusRequest) *ServerStatus
+	playerCount    func() int
 }
 
 // newRuntimeOptions binds the public configuration to one proxy instance.
@@ -120,9 +122,9 @@ func newRuntimeOptions(config Options, bus *Bus, resolveBackend func(string) (*S
 	}
 }
 
-func (o runtimeOptions) backendFor(host string) (string, error) {
+func (o runtimeOptions) backendFor(host string) (*Server, error) {
 	if o.resolveBackend == nil {
-		return "", fmt.Errorf("relay: no backend resolver configured")
+		return nil, fmt.Errorf("relay: no backend resolver configured")
 	}
 	return o.resolveBackend(host)
 }

@@ -5,10 +5,10 @@ import (
 )
 
 // EventHandler receives an event and returns the resulting decision and payload.
-type EventHandler[T any] func(T) (Decision, string)
+type EventHandler[T any] func(T) (Decision, any)
 
 // MutatingEventHandler receives a pointer so it can change the event fields.
-type MutatingEventHandler[T any] func(*T) (Decision, string)
+type MutatingEventHandler[T any] func(*T) (Decision, any)
 
 // handlerState is shared by copies of a Handler so copying the struct remains
 // safe even though it owns a sync.Once.
@@ -77,11 +77,14 @@ func (t *Topic[T]) Subscribe(handler any) *Handler {
 	case EventHandler[T]:
 		eventHandler = typedHandler
 	case func(T) (Decision, string):
-		eventHandler = typedHandler
+		eventHandler = func(event T) (Decision, any) {
+			decision, payload := typedHandler(event)
+			return decision, payload
+		}
 	case func(T):
-		eventHandler = func(event T) (Decision, string) {
+		eventHandler = func(event T) (Decision, any) {
 			typedHandler(event)
-			return Allow, ""
+			return Allow, nil
 		}
 	default:
 		return newHandler(nil)
@@ -121,7 +124,7 @@ func (t *Topic[T]) remove(id uint64) {
 // EmitMutating notifies handlers in registration order and returns the
 // resulting decision. Deny stops delivery immediately; the last OverrideBackend
 // result is retained.
-func (t *Topic[T]) EmitMutating(event *T) (Decision, string) {
+func (t *Topic[T]) EmitMutating(event *T) (Decision, any) {
 	return t.emit(event)
 }
 
@@ -129,22 +132,22 @@ func (t *Topic[T]) EmitMutating(event *T) (Decision, string) {
 // decision. Mutating handlers receive a copy, so their changes are not visible
 // to the caller. Deny stops delivery immediately; the last OverrideBackend
 // result is retained.
-func (t *Topic[T]) Emit(event T) (Decision, string) {
+func (t *Topic[T]) Emit(event T) (Decision, any) {
 	return t.emit(&event)
 }
 
-func (t *Topic[T]) emit(event *T) (Decision, string) {
+func (t *Topic[T]) emit(event *T) (Decision, any) {
 	t.mu.RLock()
 	entries := make([]handlerEntry[T], len(t.handlers))
 	copy(entries, t.handlers)
 	t.mu.RUnlock()
 
 	decision := Allow
-	payload := ""
+	var payload any = ""
 
 	for _, entry := range entries {
 		var current Decision
-		var reason string
+		var reason any
 
 		if entry.mutating != nil {
 			current, reason = entry.mutating(event)

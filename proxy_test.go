@@ -14,7 +14,7 @@ import (
 func TestOnLoginCanModifyEvent(t *testing.T) {
 	proxy := New()
 	proxy.OnLogin(func(event *LoginEvent) {
-		event.SetUsername("Steve")
+		event.Username = "Steve"
 	})
 
 	event := LoginEvent{Username: "Alex"}
@@ -48,8 +48,9 @@ func TestOnLoginCanDeny(t *testing.T) {
 
 func TestOnHandshakeCanOverrideBackend(t *testing.T) {
 	proxy := New()
+	server := NewBackendServer("lobby", "127.0.0.1", 25566, ForwardingNone)
 	proxy.OnHandshake(func(event *HandshakeEvent) {
-		event.SetBackend("127.0.0.1:25566")
+		event.SetBackend(server)
 	})
 
 	event := HandshakeEvent{Host: "example.org"}
@@ -57,15 +58,32 @@ func TestOnHandshakeCanOverrideBackend(t *testing.T) {
 	if decision != OverrideBackend {
 		t.Fatalf("decision = %v, want OverrideBackend", decision)
 	}
-	if payload != "127.0.0.1:25566" {
-		t.Fatalf("payload = %q, want backend address", payload)
+	if payload != server {
+		t.Fatalf("payload = %v, want backend server", payload)
+	}
+}
+
+func TestOnLoginCanChangeBackend(t *testing.T) {
+	proxy := New()
+	server := NewBackendServer("bedwars", "127.0.0.1", 25567, ForwardingNone)
+	proxy.OnLogin(func(event *LoginEvent) {
+		event.Backend = server
+	})
+
+	event := LoginEvent{Username: "Alex"}
+	decision, _ := proxy.Events.Login.EmitMutating(&event)
+	if decision != Allow {
+		t.Fatalf("decision = %v, want Allow", decision)
+	}
+	if event.Backend != server {
+		t.Fatalf("Backend = %v, want changed server", event.Backend)
 	}
 }
 
 func TestOnLoginUnsubscribe(t *testing.T) {
 	proxy := New()
 	handler := proxy.OnLogin(func(event *LoginEvent) {
-		event.SetUsername("Steve")
+		event.Username = "Steve"
 	})
 	handler.Unsubscribe()
 
@@ -116,7 +134,7 @@ func TestProxiesHaveIsolatedState(t *testing.T) {
 	}
 
 	first.OnLogin(func(event *LoginEvent) {
-		event.SetUsername("Steve")
+		event.Username = "Steve"
 	})
 
 	event := LoginEvent{Username: "Alex"}
@@ -137,9 +155,6 @@ func TestNewUsesDefaultOptions(t *testing.T) {
 	if !options.OnlineMode {
 		t.Fatal("OnlineMode = false, want true")
 	}
-	if !options.IPForwarding {
-		t.Fatal("IPForwarding = false, want true")
-	}
 	if options.Messages.NoServersConfigured == "" {
 		t.Fatal("default messages are empty")
 	}
@@ -149,14 +164,11 @@ func TestNewUsesDefaultOptions(t *testing.T) {
 }
 
 func TestNewAcceptsCustomOptions(t *testing.T) {
-	proxy := New(Options{OnlineMode: false, IPForwarding: false})
+	proxy := New(Options{OnlineMode: false})
 	options := proxy.Options()
 
 	if options.OnlineMode {
 		t.Fatal("OnlineMode = true, want false")
-	}
-	if options.IPForwarding {
-		t.Fatal("IPForwarding = true, want false")
 	}
 	if options.Messages.NoServersConfigured == "" {
 		t.Fatal("empty messages were not normalized")
