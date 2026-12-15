@@ -90,14 +90,31 @@ func ServerHash(serverID string, secret, pub []byte) string {
 	return s
 }
 
+type Property struct {
+	Name      string `json:"name"`
+	Value     string `json:"value"`
+	Signature string `json:"signature,omitempty"`
+}
+
 type profile struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID         string     `json:"id"`
+	Name       string     `json:"name"`
+	Properties []Property `json:"properties"`
 }
 
 // HasJoined asks the Mojang session server. A 200 response means the account
 // is premium and returns its undashed UUID.
 func (p *Provider) HasJoined(username, serverHash string) (string, error) {
+	player, err := p.HasJoinedProfile(username, serverHash)
+	if err != nil {
+		return "", err
+	}
+	return player.ID, nil
+}
+
+// HasJoinedProfile asks the Mojang session server and returns the full profile
+// including the player's properties.
+func (p *Provider) HasJoinedProfile(username, serverHash string) (*Profile, error) {
 	u := "https://sessionserver.mojang.com/session/minecraft/hasJoined?username=" +
 		url.QueryEscape(username) + "&serverId=" + url.QueryEscape(serverHash)
 
@@ -108,29 +125,40 @@ func (p *Provider) HasJoined(username, serverHash string) (string, error) {
 
 	response, err := client.Get(u)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer response.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("mojang hasJoined: %s", response.Status)
+		return nil, fmt.Errorf("mojang hasJoined: %s", response.Status)
 	}
 
 	var player profile
 	if err := json.Unmarshal(body, &player); err != nil {
-		return "", err
+		return nil, err
 	}
 
 	if len(player.ID) != 32 {
-		return "", fmt.Errorf("mojang: bad profile id %q", player.ID)
+		return nil, fmt.Errorf("mojang: bad profile id %q", player.ID)
 	}
 
-	return player.ID, nil
+	return &Profile{
+		ID:         player.ID,
+		Name:       player.Name,
+		Properties: player.Properties,
+	}, nil
+}
+
+// Profile is the authenticated Mojang game profile.
+type Profile struct {
+	ID         string
+	Name       string
+	Properties []Property
 }
 
 // DashUUID converts "32hex" to "8-4-4-4-12" format.

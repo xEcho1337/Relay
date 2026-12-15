@@ -9,15 +9,20 @@ import (
 
 func main() {
 	proxy := relay.New(relay.Options{
-		OnlineMode:   true,
-		IPForwarding: true,
+		OnlineMode: true,
 	})
 
-	server := relay.NewBackendServer("lobby", "127.0.0.1", 25566)
+	server := relay.NewBackendServer("lobby", "127.0.0.1", 25566, relay.ForwardingBungeeCord)
+	proxy.RegisterServer(server)
+
+	// Route by handshake host; unmatched hosts fall back to the lobby.
 	proxy.SetBackendPolicy(func(address string) *relay.Server {
+		if len(proxy.Servers.List()) == 0 {
+			return nil
+		}
+
 		return proxy.Servers.List()[0]
 	})
-	proxy.RegisterServer(server)
 
 	proxy.OnLogin(func(event *relay.LoginEvent) {
 		if event.Username == "admin" {
@@ -25,8 +30,8 @@ func main() {
 			return
 		}
 
-		event.SetBackend()
-		event.SetUsername("Test123")
+		event.Backend = server
+		event.Username = "Test123"
 	})
 
 	if err := proxy.Bind(25565); err != nil {

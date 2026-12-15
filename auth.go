@@ -68,7 +68,7 @@ func (s *session) authenticateOnline() (net.Conn, string, bool) {
 		return nil, "", false
 	}
 
-	undashed, err := provider.HasJoined(s.login.Username, auth.ServerHash("", secret, pubDER))
+	profile, err := provider.HasJoinedProfile(s.login.Username, auth.ServerHash("", secret, pubDER))
 	if err != nil {
 		slog.Info("relay: hasJoined failed", "username", s.login.Username, "err", err)
 		_ = writeMiniDisconnect(s.client, s.opts.Messages.UsernameVerificationFailed)
@@ -81,7 +81,8 @@ func (s *session) authenticateOnline() (net.Conn, string, bool) {
 		return nil, "", false
 	}
 
-	uuid := auth.DashUUID(undashed)
+	uuid := auth.DashUUID(profile.ID)
+	s.properties = profile.Properties
 	slog.Info("relay: authenticated", "username", s.login.Username, "uuid", uuid)
 	return encrypted, uuid, true
 }
