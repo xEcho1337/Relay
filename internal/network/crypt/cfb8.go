@@ -42,10 +42,11 @@ func (c *cfb8) cryptByte(in byte, encrypt bool) byte {
 // state, so one concurrent reader and one concurrent writer are safe.
 type Conn struct {
 	net.Conn
-	enc *cfb8
-	dec *cfb8
-	rmu sync.Mutex
-	wmu sync.Mutex
+	enc  *cfb8
+	dec  *cfb8
+	rmu  sync.Mutex
+	wmu  sync.Mutex
+	wbuf []byte
 }
 
 func NewConn(conn net.Conn, secret []byte) (*Conn, error) {
@@ -96,7 +97,10 @@ func (c *Conn) Write(b []byte) (int, error) {
 	c.wmu.Lock()
 	defer c.wmu.Unlock()
 
-	tmp := make([]byte, len(b))
+	if cap(c.wbuf) < len(b) {
+		c.wbuf = make([]byte, len(b))
+	}
+	tmp := c.wbuf[:len(b)]
 	var stream [aes.BlockSize]byte
 	for i, v := range b {
 		c.enc.block.Encrypt(stream[:], c.enc.fb[:])

@@ -34,24 +34,36 @@ func readFrameLength(r io.Reader) (int, []byte, error) {
 	return 0, nil, fmt.Errorf("varint too long")
 }
 
-// ReadFrame reads one length-prefixed frame from the stream,
-// returning it as a Buffer plus the raw length-prefixed bytes.
-func ReadFrame(r io.Reader) (*Buffer, []byte, error) {
-	length, prefix, err := readFrameLength(r)
+// ReadRawFrame reads one length-prefixed frame from the stream and returns its
+// payload without the length prefix.
+func ReadRawFrame(r io.Reader) ([]byte, error) {
+	length, _, err := readFrameLength(r)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if length < 0 || length > MaxPacketLength {
-		return nil, nil, fmt.Errorf("invalid packet length: %d", length)
+		return nil, fmt.Errorf("invalid packet length: %d", length)
 	}
 
 	payload := make([]byte, length)
 	if _, err := io.ReadFull(r, payload); err != nil {
+		return nil, err
+	}
+	return payload, nil
+}
+
+// ReadFrame reads one length-prefixed frame from the stream,
+// returning it as a Buffer plus the raw length-prefixed bytes.
+func ReadFrame(r io.Reader) (*Buffer, []byte, error) {
+	payload, err := ReadRawFrame(r)
+	if err != nil {
 		return nil, nil, err
 	}
 
-	raw := make([]byte, 0, len(prefix)+length)
-	raw = append(raw, prefix...)
+	raw := make([]byte, 0, len(payload)+5)
+	var prefix bytes.Buffer
+	WriteVarInt(&prefix, len(payload))
+	raw = append(raw, prefix.Bytes()...)
 	raw = append(raw, payload...)
 	return NewBufferFromBytes(payload), raw, nil
 }
@@ -123,6 +135,48 @@ func (b *Buffer) ReadByteArray(maxLen int) ([]byte, error) {
 	return buf, nil
 }
 
+// ReadRest returns the unread bytes of the buffer.
+func (b *Buffer) ReadRest() []byte {
+	if b.r.Len() <= 0 {
+		return nil
+	}
+	buf := make([]byte, b.r.Len())
+	_, _ = io.ReadFull(b.r, buf)
+	return buf
+}
+
+// ReadLong reads a big-endian signed 64-bit integer.
+func (b *Buffer) ReadLong() (int64, error) {
+	var v int64
+	if err := binary.Read(b.r, binary.BigEndian, &v); err != nil {
+		return 0, err
+	}
+	return v, nil
+}
+
+// ReadInt32 reads a big-endian signed 32-bit integer.
+func (b *Buffer) ReadInt32() (int32, error) {
+	var v int32
+	if err := binary.Read(b.r, binary.BigEndian, &v); err != nil {
+		return 0, err
+	}
+	return v, nil
+}
+
+// ReadU8 reads one unsigned byte.
+func (b *Buffer) ReadU8() (uint8, error) {
+	return b.r.ReadByte()
+}
+
+// ReadBool reads a single boolean byte.
+func (b *Buffer) ReadBool() (bool, error) {
+	c, err := b.r.ReadByte()
+	if err != nil {
+		return false, err
+	}
+	return c != 0, nil
+}
+
 func WriteVarInt(buf *bytes.Buffer, v int) {
 	for {
 		b := byte(v & 0x7F)
@@ -144,6 +198,20 @@ func WriteString(buf *bytes.Buffer, s string) {
 
 func WriteUShort(buf *bytes.Buffer, v uint16) {
 	_ = binary.Write(buf, binary.BigEndian, v)
+}
+
+// WriteLong appends a big-endian signed 64-bit integer.
+func WriteLong(buf *bytes.Buffer, v int64) {
+	_ = binary.Write(buf, binary.BigEndian, v)
+}
+
+// WriteBool appends a boolean as a single byte.
+func WriteBool(buf *bytes.Buffer, v bool) {
+	if v {
+		buf.WriteByte(1)
+		return
+	}
+	buf.WriteByte(0)
 }
 
 func WriteByteArray(buf *bytes.Buffer, b []byte) {

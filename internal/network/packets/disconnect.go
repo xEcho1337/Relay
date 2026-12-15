@@ -97,3 +97,33 @@ func WriteDisconnect(w io.Writer, state network.ConnState, proto int, reason str
 		return false, nil
 	}
 }
+
+// DisconnectPayload returns the uncompressed disconnect packet body (id and
+// reason) for the given state, so it can be written through a PacketConn.
+func DisconnectPayload(state network.ConnState, proto int, reason string) ([]byte, error) {
+	var id int
+
+	switch state {
+	case network.StateLogin, network.StateTransfer:
+		id = network.LoginDisconnectId
+	case network.StateConfiguration:
+		var ok bool
+		id, ok = configDisconnectID(proto)
+		if !ok {
+			return nil, &network.UnknownProtocolError{}
+		}
+	case network.StatePlay:
+		var ok bool
+		id, ok = PlayDisconnectID(proto)
+		if !ok {
+			return nil, &network.UnknownProtocolError{}
+		}
+	default:
+		return nil, io.ErrUnexpectedEOF
+	}
+
+	var payload bytes.Buffer
+	network.WriteVarInt(&payload, id)
+	network.WriteString(&payload, reason)
+	return payload.Bytes(), nil
+}
